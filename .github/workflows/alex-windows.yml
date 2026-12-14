@@ -57,7 +57,7 @@ jobs:
       - name: Package playable folder
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '1.8.6-alex.dev' }
+          $version = '1.8.6-alex.1'
           $out = Join-Path $PWD 'dist\Clancy-Alex'
           powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out $out
           Copy-Item ALEX_PROFILE.md (Join-Path $out 'ALEX_PROFILE.md')
@@ -79,7 +79,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/alex-16gb-xeon-xess'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,4 +100,4 @@ jobs:
 
           No game files or vendor DLLs are included. The launcher downloads DirectX, DLSS/FSR and XeSS components from their vendors and verifies them. Source code for this exact build is attached by GitHub to this release and is GPL-3.0-or-later.
           "@
-          gh release create $env:GITHUB_REF_NAME dist/*.zip dist/*.sha256 --title "Clancy $env:GITHUB_REF_NAME (Alex 16 GB + Xeon + XeSS)" --notes $notes --verify-tag
+          if (gh release view v1.8.6-alex.1 2>$null) { Write-Host 'Release v1.8.6-alex.1 already exists; skipping.' } else { gh release create v1.8.6-alex.1 dist/*.zip dist/*.sha256 --target $env:GITHUB_SHA --title "Clancy v1.8.6-alex.1 (Alex 16 GB + Xeon + XeSS)" --notes $notes }
