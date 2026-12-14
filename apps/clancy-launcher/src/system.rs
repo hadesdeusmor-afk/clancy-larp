@@ -400,11 +400,11 @@ pub fn cpu_short(name: &str) -> String {
 pub fn recommendation_game(hw: &Hardware) -> Vec<(&'static str, String)> {
     if constrained(hw) {
         return vec![
-            ("object_detail_distance", "0.75".to_owned()),
-            ("grass_lod", "0.5".to_owned()),
-            ("texture_distance_all", "0.75".to_owned()),
-            ("crowd_density", "50%".to_owned()),
-            ("traffic_density", "50%".to_owned()),
+            ("object_detail_distance", "0.5".to_owned()),
+            ("grass_lod", "0.35".to_owned()),
+            ("texture_distance_all", "0.5".to_owned()),
+            ("crowd_density", "25%".to_owned()),
+            ("traffic_density", "25%".to_owned()),
         ];
     }
     population_for(hw).map_or_else(Vec::new, |part| vec![("crowd_density", part.to_owned()), ("traffic_density", part.to_owned())])
@@ -420,8 +420,10 @@ pub fn recommendation_game(hw: &Hardware) -> Vec<(&'static str, String)> {
 /// no smaller than ultra quality's, to stay sharp. 4 (1.8.5): the crowd and traffic by the
 /// processor ([`recommendation_game`]). 5 (Alex fork): 16 GB + old Xeon gets a
 /// stable-30 suggestion (Series S, DLSS quality, XeSS 2x frame generation,
-/// shorter distances, 50 % crowd/traffic).
-pub const RECO_VERSION: &str = "5";
+/// shorter distances, 50 % crowd/traffic). 6 (Alex v2): after a 12.1 GB
+/// resident peak froze a 16 GB PC, two texture levels down, a 2000 MB
+/// streaming budget, shorter distances and 25 % crowd/traffic.
+pub const RECO_VERSION: &str = "6";
 
 /// The suggestion for `hw`: resolution, upscaler, frame rate, texture detail, console,
 /// streaming budget, texture upgrades a frame and, on cards under 9 GB, frame generation.
@@ -484,17 +486,21 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
         // the constrained frame is CPU/RAM-bound, so performance mode only blurs it.
         ("upscaler", if constrained { format!("{by} quality") } else { format!("{by} {upscaler}") }),
         ("frame_rate", if constrained { "30".to_owned() } else { rate.to_owned() }),
-        ("texture_detail", texture.to_owned()),
+        ("texture_detail", if constrained { "2 levels down".to_owned() } else { texture.to_owned() }),
         // XeSS frame generation stays available and is the suggested generator on
         // this class; play.rs only passes it to the layer when Intel's DLLs exist.
         ("frame_generation", if constrained { "xess 2x".to_owned() } else { "off".to_owned() }),
         ("console", if constrained { "series-s".to_owned() } else { console.to_owned() }),
     ];
+    if constrained {
+        ours.push(("stream_budget", "2000".to_owned()));
+        ours.push(("pipelines_all", "off".to_owned()));
+    }
     if ultra_off {
         ours.push(("quality_ultra", "off".to_owned()));
     }
     let (render, grass, textures, people) = if constrained {
-        ("0.75", "0.5", "0.75", "50%")
+        ("0.5", "0.35", "0.5", "25%")
     } else {
         match profile {
             Profile::Light => ("0.75", "0.5", "0.75", "50%"),
@@ -568,7 +574,9 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         "30"
     };
     let small = v > 0.0 && v < 9.0;
-    let texture = if v > 0.0 && v < 7.0 {
+    let texture = if constrained {
+        "2 levels down"
+    } else if v > 0.0 && v < 7.0 {
         "2 levels down"
     } else if small {
         "1 level down"
@@ -590,7 +598,7 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         ("frame_rate", rate.to_owned()),
         ("texture_detail", texture.to_owned()),
         ("console", console.to_owned()),
-        ("stream_budget", "default".to_owned()),
+        ("stream_budget", if constrained { "2000".to_owned() } else { "default".to_owned() }),
         ("texture_upgrades", upgrades.to_owned()),
     ];
     if constrained {
@@ -780,16 +788,19 @@ mod tests {
         let r = recommendation(&alex);
         assert_eq!(get(&r, "upscaler").unwrap(), "dlss quality");
         assert_eq!(get(&r, "frame_rate").unwrap(), "30");
-        assert_eq!(get(&r, "texture_detail").unwrap(), "1 level down");
+        assert_eq!(get(&r, "texture_detail").unwrap(), "2 levels down");
+        assert_eq!(get(&r, "stream_budget").unwrap(), "2000");
         assert_eq!(get(&r, "console").unwrap(), "series-s");
         assert_eq!(get(&r, "frame_generation").unwrap(), "xess 2x");
         assert_eq!(get(&r, "pipelines_all").unwrap(), "off");
         let game = recommendation_game(&alex);
-        assert_eq!(get(&game, "object_detail_distance").unwrap(), "0.75");
-        assert_eq!(get(&game, "crowd_density").unwrap(), "50%");
+        assert_eq!(get(&game, "object_detail_distance").unwrap(), "0.5");
+        assert_eq!(get(&game, "crowd_density").unwrap(), "25%");
         let (ours, game) = profile(&alex, Profile::Balanced);
         assert_eq!(get(&ours, "frame_generation").unwrap(), "xess 2x");
-        assert_eq!(get(&game, "traffic_density").unwrap(), "50%");
+        assert_eq!(get(&ours, "texture_detail").unwrap(), "2 levels down");
+        assert_eq!(get(&ours, "stream_budget").unwrap(), "2000");
+        assert_eq!(get(&game, "traffic_density").unwrap(), "25%");
     }
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {

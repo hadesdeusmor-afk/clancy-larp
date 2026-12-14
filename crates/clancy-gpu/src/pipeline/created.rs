@@ -888,10 +888,11 @@ pub(crate) fn quads() -> HashSet<String> {
 /// over many sessions would grow the memory with it. `CLANCY_DRAWN_CAP`
 /// changes it (0: no cap).
 const DRAWN_CAP: usize = 6000;
-/// Alex fork: on 16 GiB, 2,500 resident drawn pipelines instead of 6,000.
-/// At 150-200 KB of host RAM and about 70 KB of VRAM each, that returns
-/// roughly 0.5-0.7 GB of RAM and 245 MB of VRAM against the full cap.
-const DRAWN_CAP_LOW_RAM: usize = 2500;
+/// Alex fork v2: on 16 GiB, 1,000 resident drawn pipelines instead of
+/// 6,000. A measured 12.1 GB resident peak froze the PC; at 150-200 KB of
+/// host RAM and about 70 KB of VRAM each, this returns roughly 0.75-1 GB
+/// of RAM and 350 MB of VRAM against the full cap.
+const DRAWN_CAP_LOW_RAM: usize = 1000;
 
 /// The keys of the graphics pipelines draws of earlier runs asked for: the
 /// last [`DRAWN_CAP`] of the list, the ones first drawn most recently (the

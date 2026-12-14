@@ -15,19 +15,24 @@ hardware class is:
 - 1920x1080, DLSS Quality
 - 30 FPS cap (base frames; XeSS 2x displays up to about 60 pictures/s)
 - Intel XeSS 2x frame generation (downloaded by the launcher from Intel)
-- Texture detail one level down, automatic streaming budget
-- Object detail 0.75, grass 0.5, texture distance 0.75
-- Crowd and traffic 50%
+- Texture detail two levels down, 2000 MB streaming budget
+- Object detail 0.5, grass 0.35, texture distance 0.5
+- Crowd and traffic 25%
 - "Make every known pipeline" and Ultra quality off
 
 Runtime low-memory defaults on a 16 GiB PC (explicit variables still win):
 
-- 2 pipeline compiler workers instead of 4
-- 2 DirectStorage workers instead of 4
+- 1 pipeline compiler worker instead of 4
+- 1 DirectStorage worker instead of 4
 - 1 background pipeline worker after a drawn hold instead of 2
-- At most 2,500 previously drawn pipelines kept resident instead of 6,000
+- At most 1,000 previously drawn pipelines kept resident instead of 6,000
+- 32 MB placed-buffer heaps instead of 128 MB, so free heap space returns
+  sooner
 - Optional pipeline retention pauses when available physical RAM falls
-  below 1.5 GiB, even if a large page file leaves commit headroom
+  below 3 GiB, even if a large page file leaves commit headroom
+
+v2 exists because v1 still reached 12.1 GB resident (15.5/16 GB system,
+16 GB process commit) in the world and froze in pagefile thrashing.
 
 The release build uses `target-cpu=x86-64-v3`, which the Xeon E5 v3 supports.
 

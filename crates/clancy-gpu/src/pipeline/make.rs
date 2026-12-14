@@ -492,7 +492,7 @@ const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
 /// physical RAM is already thrashing. Stop retaining optional pipelines before
 /// available physical memory falls under this floor as well.
 const LOW_RAM_TOTAL_BYTES: u64 = 17 << 30;
-const LOW_RAM_AVAILABLE_BYTES: u64 = 1536 << 20;
+const LOW_RAM_AVAILABLE_BYTES: u64 = 3072 << 20;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -2669,17 +2669,18 @@ fn total_ram_gib() -> Option<u64> {
 /// 11.5 GB with 13 GB of the PC's memory still free.
 fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
     let cpu_target = (logical * 3 / 4).clamp(2, 24);
-    cpu_target.min(memory_cap(ram_gib)).max(2)
+    let floor = if ram_gib.is_some_and(|gb| gb <= 16) { 1 } else { 2 };
+    cpu_target.min(memory_cap(ram_gib)).max(floor)
 }
 
 /// The most workers a PC's memory lets compile at once.
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     // (A PC sold with n GiB reports a little under it: 31 for 32.)
     match ram_gib {
-        // Alex fork: two compilers on 16 GiB. Four can hold roughly 2 GB of
-        // driver working set beside a title already near the physical limit;
-        // the first compile is slower, but it stops competing with loading.
-        Some(gb) if gb <= 16 => 2,
+        // Alex fork v2: one compiler on 16 GiB. Two still let the process
+        // reach 12.1 GB resident beside the loaded world and freeze the PC
+        // in pagefile thrashing; compilation is slower, but bounded.
+        Some(gb) if gb <= 16 => 1,
         Some(gb) if gb <= 24 => 6,
         Some(gb) if gb <= 32 => 12,
         Some(gb) if gb <= 64 => 16,
@@ -2693,7 +2694,7 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
 /// the memory lets ([`memory_cap`]). The title draws its menu and nothing
 /// else then, and the workers stay below its threads' priority.
 fn hold_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
-    logical.clamp(2, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
+    logical.clamp(1, 24).min(memory_cap(ram_gib)).max(default_workers_for(logical, ram_gib))
 }
 
 /// Whether worker `index` leaves: one of those only the hold has
@@ -3910,7 +3911,7 @@ mod tests {
         assert_eq!(default_workers_for(12, Some(31)), 9);
         assert_eq!(default_workers_for(12, Some(32)), 9);
         assert_eq!(default_workers_for(24, Some(31)), 12);
-        assert_eq!(default_workers_for(12, Some(15)), 2);
+        assert_eq!(default_workers_for(12, Some(15)), 1);
         assert_eq!(default_workers_for(12, Some(23)), 6);
         assert_eq!(default_workers_for(12, Some(63)), 9);
         assert_eq!(default_workers_for(12, None), 8);
@@ -4037,7 +4038,7 @@ mod tests {
     #[test]
     fn the_hold_has_a_worker_for_each_processor_within_the_memory_and_the_extra_leave_after() {
         assert_eq!(hold_workers_for(12, Some(31)), 12);
-        assert_eq!(hold_workers_for(12, Some(15)), 2);
+        assert_eq!(hold_workers_for(12, Some(15)), 1);
         assert_eq!(hold_workers_for(12, Some(23)), 6);
         assert_eq!(hold_workers_for(16, Some(31)), 12);
         assert_eq!(hold_workers_for(32, Some(63)), 16);

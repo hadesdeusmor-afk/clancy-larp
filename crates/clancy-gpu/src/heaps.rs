@@ -57,8 +57,26 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
-/// The heap size by default: 128 MB.
+/// The heap size by default: 128 MB, or 32 MB on a 16 GiB PC (Alex fork
+/// v2: smaller heaps empty and return to the card sooner, holding less
+/// free space beside a title already near the physical RAM limit).
 const HEAP_DEFAULT: u64 = 128 << 20;
+const HEAP_DEFAULT_LOW_RAM: u64 = 32 << 20;
+
+fn total_ram_gib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `dwLength` is initialized to the struct's exact size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0)
+        .then_some(mem.ullTotalPhys >> 30)
+}
+
+fn heap_default_for(ram_gib: Option<u64>) -> u64 {
+    if ram_gib.is_some_and(|gb| gb <= 16) { HEAP_DEFAULT_LOW_RAM } else { HEAP_DEFAULT }
+}
 
 /// A heap's size: `CLANCY_HEAP_MB=<MB>` (32 to 512, a multiple of 32), else
 /// [`HEAP_DEFAULT`]. A heap goes back only once every piece in it is free,
@@ -72,7 +90,7 @@ fn heap_size() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|mb| (32..=512).contains(mb) && mb.is_multiple_of(32))
-            .map_or(HEAP_DEFAULT, |mb| mb << 20);
+            .map_or_else(|| heap_default_for(total_ram_gib()), |mb| mb << 20);
         tracing::info!(mb = size >> 20, "placed buffers: heaps of this size");
         size
     })
