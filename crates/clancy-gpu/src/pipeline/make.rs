@@ -633,7 +633,7 @@ fn dispatched_list() -> &'static HashSet<String> {
 fn hold_drawn() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if !parse_hold_drawn(std::env::var("CLANCY_PIPELINE_HOLD").ok().as_deref()) {
+        if !hold_drawn_for(std::env::var("CLANCY_PIPELINE_HOLD").ok().as_deref(), total_ram_gib()) {
             tracing::info!("pipelines: the title is held until every queued pipeline is made (CLANCY_PIPELINE_HOLD=all)");
             return false;
         }
@@ -666,6 +666,17 @@ const DRAWN_HOLD_MIN: usize = 200;
 
 fn parse_hold_drawn(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case("drawn"))
+}
+
+/// Alex v3: on 16 GiB, hold only for previously drawn/dispatched pipelines
+/// by default and make the rest at the lowest priority beside the title.
+/// An explicit `CLANCY_PIPELINE_HOLD=all` still wins.
+fn hold_drawn_for(value: Option<&str>, ram_gib: Option<u64>) -> bool {
+    match value.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("drawn") => true,
+        Some(v) if v.eq_ignore_ascii_case("all") => false,
+        _ => ram_gib.is_some_and(|gb| gb <= 16),
+    }
 }
 
 /// `CLANCY_PIPELINE_BACKGROUND_THREADS` (1 to 32, default 2, or 1 on a
@@ -992,16 +1003,27 @@ fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
     (ms > 0).then(|| Duration::from_millis(ms))
 }
 
-/// Opt-in per-frame wait budget (`CLANCY_PIPELINE_WAIT_MS=<ms>`) for
-/// non-lasting graphics pipelines. Unset or 0 keeps the default wait path.
+/// Per-frame wait budget (`CLANCY_PIPELINE_WAIT_MS=<ms>`) for non-lasting
+/// graphics pipelines. Alex v3: 8 ms by default on 16 GiB, so a first-use
+/// pipeline cannot hold a 30 FPS frame for hundreds of milliseconds; the
+/// draw is skipped once and the pipeline finishes in the background.
+/// Explicit 0 keeps the default wait path.
+fn wait_budget_for(raw: Option<&str>, ram_gib: Option<u64>) -> Option<Duration> {
+    match raw {
+        Some(_) => parse_wait_budget(raw),
+        None if ram_gib.is_some_and(|gb| gb <= 16) => Some(Duration::from_millis(8)),
+        None => None,
+    }
+}
+
 fn pipeline_wait_budget() -> Option<Duration> {
     static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let budget = parse_wait_budget(std::env::var("CLANCY_PIPELINE_WAIT_MS").ok().as_deref());
+        let budget = wait_budget_for(std::env::var("CLANCY_PIPELINE_WAIT_MS").ok().as_deref(), total_ram_gib());
         if let Some(d) = budget {
             tracing::info!(
                 budget_ms = d.as_millis() as u64,
-                "pipelines: graphics pipelines use opt-in per-frame wait budget (CLANCY_PIPELINE_WAIT_MS)"
+                "pipelines: graphics pipelines use per-frame wait budget (CLANCY_PIPELINE_WAIT_MS)"
             );
         }
         budget
@@ -3892,6 +3914,9 @@ mod tests {
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
         assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+        assert_eq!(wait_budget_for(None, Some(15)), Some(Duration::from_millis(8)));
+        assert_eq!(wait_budget_for(Some("0"), Some(15)), None);
+        assert_eq!(wait_budget_for(None, Some(31)), None);
     }
 
     #[test]
@@ -4310,6 +4335,9 @@ mod tests {
         assert!(!parse_hold_drawn(Some("1")));
         assert!(parse_hold_drawn(Some("drawn")));
         assert!(parse_hold_drawn(Some(" Drawn ")));
+        assert!(hold_drawn_for(None, Some(15)));
+        assert!(!hold_drawn_for(Some("all"), Some(15)));
+        assert!(!hold_drawn_for(None, Some(31)));
     }
 
     #[test]

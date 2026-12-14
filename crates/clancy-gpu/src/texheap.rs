@@ -71,6 +71,24 @@ unsafe extern "C" {
 /// own default (a drive through the world: 36% of the heaps' space free
 /// with 64 MB, 24% with 32 MB; mv2, mv4).
 const BLOCK_DEFAULT: u64 = 32 << 20;
+/// Alex v3: 16 MB texture heaps on 16 GiB, so streamed-out textures return
+/// their heap sooner instead of leaving free space held beside the world.
+const BLOCK_DEFAULT_LOW_RAM: u64 = 16 << 20;
+
+fn total_ram_gib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `dwLength` is initialized to the struct's exact size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0)
+        .then_some(mem.ullTotalPhys >> 30)
+}
+
+fn block_default_for(ram_gib: Option<u64>) -> u64 {
+    if ram_gib.is_some_and(|gb| gb <= 16) { BLOCK_DEFAULT_LOW_RAM } else { BLOCK_DEFAULT }
+}
 
 /// The size of a heap of the pools': textures of up to this are cut from
 /// such heaps. `CLANCY_TEXHEAP_MB=<MB>` (16 to 256, a power of two), else
@@ -84,7 +102,7 @@ pub(crate) fn block() -> u64 {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|mb| (16..=256).contains(mb) && mb.is_power_of_two())
-            .map_or(BLOCK_DEFAULT, |mb| mb << 20)
+            .map_or_else(|| block_default_for(total_ram_gib()), |mb| mb << 20)
     })
 }
 

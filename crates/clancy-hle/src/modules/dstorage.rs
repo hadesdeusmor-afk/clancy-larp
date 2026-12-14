@@ -246,7 +246,12 @@ fn staging_override() -> Option<u64> {
         let value = std::env::var("CLANCY_DSTORAGE_STAGING_MB")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
             .ok();
-        staging_mb(value.as_deref()).map(|mb| mb << 20)
+        // Alex v3: 16 MiB staging by default on 16 GiB (explicit value wins),
+        // halving the standing staging buffer beside a tight world load.
+        let mb = staging_mb(value.as_deref()).or_else(|| {
+            total_ram_gib().filter(|gb| *gb <= 16).map(|_| 16)
+        });
+        mb.map(|mb| mb << 20)
     })
 }
 

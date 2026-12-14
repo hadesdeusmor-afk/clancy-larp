@@ -34,6 +34,13 @@ Runtime low-memory defaults on a 16 GiB PC (explicit variables still win):
 v2 exists because v1 still reached 12.1 GB resident (15.5/16 GB system,
 16 GB process commit) in the world and froze in pagefile thrashing.
 
+v3 is pacing/code only, with no new visual cut: an 8 ms per-frame pipeline
+wait budget on 16 GiB (a first-use pipeline is skipped once instead of
+holding the frame), a drawn-only pipeline hold by default (the rest is made
+at the lowest priority beside the title), 16 MB texture heaps, 16 MiB
+DirectStorage staging, process priority on, and at most 5 texture upgrades
+a frame so streaming work is spread across frames.
+
 The release build uses `target-cpu=x86-64-v3`, which the Xeon E5 v3 supports.
 
 ## Test protocol

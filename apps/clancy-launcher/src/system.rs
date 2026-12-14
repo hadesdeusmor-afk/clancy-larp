@@ -422,8 +422,10 @@ pub fn recommendation_game(hw: &Hardware) -> Vec<(&'static str, String)> {
 /// stable-30 suggestion (Series S, DLSS quality, XeSS 2x frame generation,
 /// shorter distances, 50 % crowd/traffic). 6 (Alex v2): after a 12.1 GB
 /// resident peak froze a 16 GB PC, two texture levels down, a 2000 MB
-/// streaming budget, shorter distances and 25 % crowd/traffic.
-pub const RECO_VERSION: &str = "6";
+/// streaming budget, shorter distances and 25 % crowd/traffic. 7 (Alex v3):
+/// pacing only, no new visual cut: 8 ms pipeline wait budget, process
+/// priority on and at most 5 texture upgrades a frame.
+pub const RECO_VERSION: &str = "7";
 
 /// The suggestion for `hw`: resolution, upscaler, frame rate, texture detail, console,
 /// streaming budget, texture upgrades a frame and, on cards under 9 GB, frame generation.
@@ -495,6 +497,9 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
     if constrained {
         ours.push(("stream_budget", "2000".to_owned()));
         ours.push(("pipelines_all", "off".to_owned()));
+        ours.push(("pipeline_wait", "8".to_owned()));
+        ours.push(("priority", "on".to_owned()));
+        ours.push(("texture_upgrades", "5".to_owned()));
     }
     if ultra_off {
         ours.push(("quality_ultra", "off".to_owned()));
@@ -591,7 +596,7 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     }
     let rate = if constrained { "30" } else { rate };
     let console = if small || constrained { "series-s" } else { "series-x" };
-    let upgrades = if v >= 11.5 && !constrained { "20" } else { "default" };
+    let upgrades = if constrained { "5" } else if v >= 11.5 { "20" } else { "default" };
     let mut out = vec![
         ("resolution", res),
         ("upscaler", upscaler),
@@ -605,6 +610,8 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         out.push(("frame_generation", "xess 2x".to_owned()));
         out.push(("pipelines_all", "off".to_owned()));
         out.push(("quality_ultra", "off".to_owned()));
+        out.push(("pipeline_wait", "8".to_owned()));
+        out.push(("priority", "on".to_owned()));
     } else if small {
         out.push(("frame_generation", "off".to_owned()));
     }
@@ -790,6 +797,9 @@ mod tests {
         assert_eq!(get(&r, "frame_rate").unwrap(), "30");
         assert_eq!(get(&r, "texture_detail").unwrap(), "2 levels down");
         assert_eq!(get(&r, "stream_budget").unwrap(), "2000");
+        assert_eq!(get(&r, "pipeline_wait").unwrap(), "8");
+        assert_eq!(get(&r, "priority").unwrap(), "on");
+        assert_eq!(get(&r, "texture_upgrades").unwrap(), "5");
         assert_eq!(get(&r, "console").unwrap(), "series-s");
         assert_eq!(get(&r, "frame_generation").unwrap(), "xess 2x");
         assert_eq!(get(&r, "pipelines_all").unwrap(), "off");
@@ -800,6 +810,7 @@ mod tests {
         assert_eq!(get(&ours, "frame_generation").unwrap(), "xess 2x");
         assert_eq!(get(&ours, "texture_detail").unwrap(), "2 levels down");
         assert_eq!(get(&ours, "stream_budget").unwrap(), "2000");
+        assert_eq!(get(&ours, "pipeline_wait").unwrap(), "8");
         assert_eq!(get(&game, "traffic_density").unwrap(), "25%");
     }
 
