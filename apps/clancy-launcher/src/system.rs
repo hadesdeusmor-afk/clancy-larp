@@ -574,6 +574,7 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         "30"
     };
     let small = v > 0.0 && v < 9.0;
+    let constrained = constrained(hw);
     let texture = if constrained {
         "2 levels down"
     } else if v > 0.0 && v < 7.0 {
@@ -583,7 +584,6 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     } else {
         "full"
     };
-    let constrained = constrained(hw);
     if constrained {
         // Stable 30 first: quality upscaling, Series S memory profile, XeSS 2x.
         // A 32 GB page file prevents commit crashes; it does not make paging free.
