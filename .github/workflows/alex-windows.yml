@@ -1,0 +1,103 @@
+name: Alex Windows build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [alex-16gb-xeon-xess]
+    tags: ["v*-alex.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: alex-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  # Xeon E5 v3 is Haswell: AVX2, BMI2, FMA and F16C (x86-64-v3).
+  RUSTFLAGS: -C target-cpu=x86-64-v3
+
+jobs:
+  build:
+    name: Test, build and package (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show Rust toolchain
+        shell: pwsh
+        run: |
+          rustup show
+          rustc --version --verbose
+          cargo --version
+
+      - name: Test Alex launcher profile
+        shell: pwsh
+        run: cargo test --release -p clancy-launcher alex_profile_is_stable_30_with_xess -- --exact --nocapture
+
+      - name: Test low-memory pipeline defaults
+        shell: pwsh
+        run: |
+          cargo test --release -p clancy-gpu drawn_pipeline_residency_is_on_by_default_with_commit_guard -- --exact --nocapture
+          cargo test --release -p clancy-gpu background_workers_parse_within_1_to_32 -- --exact --nocapture
+          cargo test --release -p clancy-gpu the_drawn_list_keeps_its_latest_keys_up_to_its_cap -- --exact --nocapture
+
+      - name: Test low-memory DirectStorage defaults
+        shell: pwsh
+        run: cargo test --release -p clancy-hle dstorage_workers_are_capped_by_installed_memory -- --exact --nocapture
+
+      - name: Build release executables
+        shell: pwsh
+        run: cargo build --release -p clancy -p clancy-launcher
+
+      - name: Package playable folder
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '1.8.6-alex.dev' }
+          $out = Join-Path $PWD 'dist\Clancy-Alex'
+          powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out $out
+          Copy-Item ALEX_PROFILE.md (Join-Path $out 'ALEX_PROFILE.md')
+          $zip = Join-Path $PWD "dist\Clancy-$version.zip"
+          Compress-Archive -Path (Join-Path $out '*') -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content "$zip.sha256" -Encoding ascii
+          Get-ChildItem dist | Format-Table Name, Length
+          Get-Content "$zip.sha256"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clancy-Alex-Windows
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          ## Clancy Alex profile
+
+          Fork of Clancy v1.8.6 tuned for Xeon E5-2666 v3 + 16 GB RAM + RTX 3070 8 GB, targeting a stable 30 FPS base.
+
+          - XeSS 2x frame generation preserved and suggested
+          - DLSS Quality + Series S + 30 FPS cap
+          - Crowd/traffic 50%, shorter detail distances
+          - 2 pipeline workers, 2 DirectStorage workers and 2,500 resident drawn pipelines on 16 GiB PCs
+          - Physical-RAM pressure guard for optional pipeline retention
+          - Built for x86-64-v3 (Xeon E5 v3 / Haswell and newer)
+
+          Download the zip, extract it to a new folder, run ``nvidia-shader-heap.cmd`` as administrator once, then open ``Clancy Launcher.exe`` and accept the recommendation. Confirm XeSS under Game > Status.
+
+          No game files or vendor DLLs are included. The launcher downloads DirectX, DLSS/FSR and XeSS components from their vendors and verifies them. Source code for this exact build is attached by GitHub to this release and is GPL-3.0-or-later.
+          "@
+          gh release create $env:GITHUB_REF_NAME dist/*.zip dist/*.sha256 --title "Clancy $env:GITHUB_REF_NAME (Alex 16 GB + Xeon + XeSS)" --notes $notes --verify-tag
