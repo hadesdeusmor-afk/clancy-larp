@@ -57,7 +57,7 @@ jobs:
       - name: Package playable folder
         shell: pwsh
         run: |
-          $version = '1.8.6-alex.2'
+          $version = '1.8.6-alex.3'
           $out = Join-Path $PWD 'dist\Clancy-Alex'
           powershell -ExecutionPolicy Bypass -File tools\package.ps1 -Out $out
           Copy-Item ALEX_PROFILE.md (Join-Path $out 'ALEX_PROFILE.md')
@@ -93,6 +93,7 @@ jobs:
           - DLSS Quality + Series S + 30 FPS cap
           - Crowd/traffic 25%, shorter detail distances, textures two levels down, 2000 MB streaming budget
           - 1 pipeline worker, 1 DirectStorage worker and 1,000 resident drawn pipelines on 16 GiB PCs
+          - v3 pacing: 8 ms pipeline wait budget, drawn-only hold, 16 MB texture heaps, 16 MiB DirectStorage staging, priority on, 5 texture upgrades/frame
           - Physical-RAM pressure guard for optional pipeline retention
           - Built for x86-64-v3 (Xeon E5 v3 / Haswell and newer)
 
@@ -100,4 +101,4 @@ jobs:
 
           No game files or vendor DLLs are included. The launcher downloads DirectX, DLSS/FSR and XeSS components from their vendors and verifies them. Source code for this exact build is attached by GitHub to this release and is GPL-3.0-or-later.
           "@
-          if (gh release view v1.8.6-alex.2 2>$null) { Write-Host 'Release v1.8.6-alex.2 already exists; skipping.' } else { gh release create v1.8.6-alex.2 dist/*.zip dist/*.sha256 --target $env:GITHUB_SHA --title "Clancy v1.8.6-alex.2 (Alex 16 GB + Xeon + XeSS)" --notes $notes }
+          if (gh release view v1.8.6-alex.3 2>$null) { Write-Host 'Release v1.8.6-alex.3 already exists; skipping.' } else { gh release create v1.8.6-alex.3 dist/*.zip dist/*.sha256 --target $env:GITHUB_SHA --title "Clancy v1.8.6-alex.3 (Alex 16 GB + Xeon + XeSS)" --notes $notes }
