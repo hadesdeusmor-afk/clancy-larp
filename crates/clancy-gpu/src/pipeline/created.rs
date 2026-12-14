@@ -888,6 +888,10 @@ pub(crate) fn quads() -> HashSet<String> {
 /// over many sessions would grow the memory with it. `CLANCY_DRAWN_CAP`
 /// changes it (0: no cap).
 const DRAWN_CAP: usize = 6000;
+/// Alex fork: on 16 GiB, 2,500 resident drawn pipelines instead of 6,000.
+/// At 150-200 KB of host RAM and about 70 KB of VRAM each, that returns
+/// roughly 0.5-0.7 GB of RAM and 245 MB of VRAM against the full cap.
+const DRAWN_CAP_LOW_RAM: usize = 2500;
 
 /// The keys of the graphics pipelines draws of earlier runs asked for: the
 /// last [`DRAWN_CAP`] of the list, the ones first drawn most recently (the
@@ -896,7 +900,7 @@ pub(crate) fn drawn() -> HashSet<String> {
     super::blobs::dir()
         .and_then(|dir| std::fs::read(dir.join(DRAWN_FILE)).ok())
         .map_or_else(HashSet::new, |bytes| {
-            let cap = drawn_cap(std::env::var("CLANCY_DRAWN_CAP").ok().as_deref());
+            let cap = drawn_cap_for(std::env::var("CLANCY_DRAWN_CAP").ok().as_deref(), total_ram_gib());
             let latest = latest_drawn(&bytes, cap);
             if latest.len() < drawn_index(&bytes).0.len() {
                 tracing::info!(
@@ -909,11 +913,29 @@ pub(crate) fn drawn() -> HashSet<String> {
         })
 }
 
-/// `CLANCY_DRAWN_CAP`: unset or not a number [`DRAWN_CAP`]; 0 no cap.
+/// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
+fn total_ram_gib() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `dwLength` is initialized to the struct's exact size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0)
+        .then_some(mem.ullTotalPhys >> 30)
+}
+
+/// `CLANCY_DRAWN_CAP`: unset or not a number [`DRAWN_CAP`] (or
+/// [`DRAWN_CAP_LOW_RAM`] on a 16 GiB PC); 0 no cap. An explicit value wins.
 fn drawn_cap(value: Option<&str>) -> usize {
+    drawn_cap_for(value, None)
+}
+
+fn drawn_cap_for(value: Option<&str>, ram_gib: Option<u64>) -> usize {
     match value.map(str::trim).and_then(|v| v.parse::<usize>().ok()) {
         Some(0) => usize::MAX,
         Some(n) => n,
+        None if ram_gib.is_some_and(|gb| gb <= 16) => DRAWN_CAP_LOW_RAM,
         None => DRAWN_CAP,
     }
 }
@@ -1424,6 +1446,8 @@ mod tests {
         assert_eq!(drawn_cap(Some(" 300 ")), 300);
         assert_eq!(drawn_cap(Some("0")), usize::MAX);
         assert_eq!(drawn_cap(Some("lots")), DRAWN_CAP);
+        assert_eq!(drawn_cap_for(None, Some(15)), DRAWN_CAP_LOW_RAM);
+        assert_eq!(drawn_cap_for(Some("6000"), Some(15)), 6000);
     }
 
     #[test]

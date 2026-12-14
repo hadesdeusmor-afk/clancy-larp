@@ -71,7 +71,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("last_tab", "game"),
     ("nv_heap", "ask"),
     ("nv_heap_crash", "0"),
-    ("update_check", "on"),
+    ("update_check", "off"),
     ("update_tests", "off"),
     ("saves_import", "ask"),
     ("crash_seen", "0"),

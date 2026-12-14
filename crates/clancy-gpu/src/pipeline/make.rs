@@ -488,6 +488,11 @@ const LOW_COMMIT_HEADROOM_BYTES: u64 = 8 << 30;
 /// Stop retaining additional previously-drawn graphics pipelines once Windows
 /// commit headroom drops below 4 GiB so 16-32 GiB PCs cannot OOM.
 const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
+/// On a 16 GiB PC a 32 GiB page file can leave plenty of commit headroom while
+/// physical RAM is already thrashing. Stop retaining optional pipelines before
+/// available physical memory falls under this floor as well.
+const LOW_RAM_TOTAL_BYTES: u64 = 17 << 30;
+const LOW_RAM_AVAILABLE_BYTES: u64 = 1536 << 20;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -517,6 +522,13 @@ fn drawn_commit_headroom_low(headroom_bytes: u64) -> bool {
     headroom_bytes < DRAWN_LOW_COMMIT_HEADROOM_BYTES
 }
 
+fn drawn_memory_low(commit: &SystemCommit) -> bool {
+    drawn_commit_headroom_low(commit.headroom())
+        || (commit.total_phys > 0
+            && commit.total_phys <= LOW_RAM_TOTAL_BYTES
+            && commit.avail_phys < LOW_RAM_AVAILABLE_BYTES)
+}
+
 /// Count only candidates subject to the commit guard. An ordinary draw on every
 /// stride boundary of the overall graphics counter used to suppress every sample.
 fn retain_built_graphics(
@@ -540,7 +552,7 @@ fn refresh_drawn_commit_guard() {
         return;
     }
     if let Some(commit) = SystemCommit::sample()
-        && drawn_commit_headroom_low(commit.headroom())
+        && drawn_memory_low(&commit)
     {
         DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
         if !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
@@ -549,7 +561,9 @@ fn refresh_drawn_commit_guard() {
                 limit_mib = commit.limit >> 20,
                 headroom_mib = commit.headroom() >> 20,
                 floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
-                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM"
+                avail_phys_mib = commit.avail_phys >> 20,
+                total_phys_mib = commit.total_phys >> 20,
+                "pipelines: memory pressure is high; pausing drawn-pipeline and quad mask variant retention to avoid OOM and pagefile thrashing"
             );
         }
     }
@@ -654,16 +668,26 @@ fn parse_hold_drawn(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case("drawn"))
 }
 
-/// `CLANCY_PIPELINE_BACKGROUND_THREADS` (1 to 32, default 2): the workers
-/// that make the rest after a `drawn` hold ([`role`]). Beside them one
-/// worker makes only what the title waits for.
+/// `CLANCY_PIPELINE_BACKGROUND_THREADS` (1 to 32, default 2, or 1 on a
+/// 16 GiB PC): the workers that make the rest after a `drawn` hold
+/// ([`role`]). Beside them one worker makes only what the title waits for.
 fn background_workers() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
-    *COUNT.get_or_init(|| parse_background_workers(std::env::var("CLANCY_PIPELINE_BACKGROUND_THREADS").ok().as_deref()))
+    *COUNT.get_or_init(|| {
+        parse_background_workers_for(
+            std::env::var("CLANCY_PIPELINE_BACKGROUND_THREADS").ok().as_deref(),
+            total_ram_gib(),
+        )
+    })
 }
 
 fn parse_background_workers(value: Option<&str>) -> usize {
-    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(BACKGROUND_WORKERS, |n| n.clamp(1, 32))
+    parse_background_workers_for(value, None)
+}
+
+fn parse_background_workers_for(value: Option<&str>, ram_gib: Option<u64>) -> usize {
+    let default = if ram_gib.is_some_and(|gb| gb <= 16) { 1 } else { BACKGROUND_WORKERS };
+    value.and_then(|v| v.trim().parse::<usize>().ok()).map_or(default, |n| n.clamp(1, 32))
 }
 
 const BACKGROUND_WORKERS: usize = 2;
@@ -782,6 +806,8 @@ fn keep_graphics_pipelines() -> bool {
 struct SystemCommit {
     used: u64,
     limit: u64,
+    total_phys: u64,
+    avail_phys: u64,
 }
 
 impl SystemCommit {
@@ -796,9 +822,12 @@ impl SystemCommit {
         if unsafe { K32GetPerformanceInfo(&mut info, size) } == 0 || info.PageSize == 0 || info.CommitLimit == 0 {
             return None;
         }
+        let (total_phys, avail_phys) = physical_memory().unwrap_or((0, 0));
         Some(Self {
             used: (info.CommitTotal as u64).saturating_mul(info.PageSize as u64),
             limit: (info.CommitLimit as u64).saturating_mul(info.PageSize as u64),
+            total_phys,
+            avail_phys,
         })
     }
 
@@ -2077,7 +2106,7 @@ fn progress() {
                         }
                         commit_warning_active = low;
                     }
-                    if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
+                    if keep_drawn_pipelines_enabled() && drawn_memory_low(&commit) {
                         refresh_drawn_commit_guard();
                     }
                 }
@@ -2613,19 +2642,21 @@ fn worker_count() -> (usize, usize) {
     (workers, while_held)
 }
 
-/// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
-fn total_ram_gib() -> Option<u64> {
+/// Installed and available physical RAM in bytes, or `None` if unavailable.
+fn physical_memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..unsafe { std::mem::zeroed() }
     };
     // SAFETY: `dwLength` is initialized to the struct's exact size.
-    if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0 {
-        Some(mem.ullTotalPhys >> 30)
-    } else {
-        None
-    }
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 && mem.ullTotalPhys > 0)
+        .then_some((mem.ullTotalPhys, mem.ullAvailPhys))
+}
+
+/// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
+fn total_ram_gib() -> Option<u64> {
+    physical_memory().map(|(total, _)| total >> 30)
 }
 
 /// Default pipeline compiler worker count: scaled to CPU threads AND capped by
@@ -2645,7 +2676,10 @@ fn default_workers_for(logical: usize, ram_gib: Option<u64>) -> usize {
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     // (A PC sold with n GiB reports a little under it: 31 for 32.)
     match ram_gib {
-        Some(gb) if gb <= 16 => 4,
+        // Alex fork: two compilers on 16 GiB. Four can hold roughly 2 GB of
+        // driver working set beside a title already near the physical limit;
+        // the first compile is slower, but it stops competing with loading.
+        Some(gb) if gb <= 16 => 2,
         Some(gb) if gb <= 24 => 6,
         Some(gb) if gb <= 32 => 12,
         Some(gb) if gb <= 64 => 16,
@@ -3800,7 +3834,7 @@ mod tests {
 
     #[test]
     fn commit_headroom_saturates_at_zero() {
-        let commit = SystemCommit { used: 60 << 30, limit: 64 << 30 };
+        let commit = SystemCommit { used: 60 << 30, limit: 64 << 30, total_phys: 32 << 30, avail_phys: 16 << 30 };
         assert_eq!(commit.headroom(), 4 << 30);
         let over_limit = SystemCommit { used: 65 << 30, ..commit };
         assert_eq!(over_limit.headroom(), 0);
@@ -3876,7 +3910,7 @@ mod tests {
         assert_eq!(default_workers_for(12, Some(31)), 9);
         assert_eq!(default_workers_for(12, Some(32)), 9);
         assert_eq!(default_workers_for(24, Some(31)), 12);
-        assert_eq!(default_workers_for(12, Some(15)), 4);
+        assert_eq!(default_workers_for(12, Some(15)), 2);
         assert_eq!(default_workers_for(12, Some(23)), 6);
         assert_eq!(default_workers_for(12, Some(63)), 9);
         assert_eq!(default_workers_for(12, None), 8);
@@ -4003,7 +4037,7 @@ mod tests {
     #[test]
     fn the_hold_has_a_worker_for_each_processor_within_the_memory_and_the_extra_leave_after() {
         assert_eq!(hold_workers_for(12, Some(31)), 12);
-        assert_eq!(hold_workers_for(12, Some(15)), 4);
+        assert_eq!(hold_workers_for(12, Some(15)), 2);
         assert_eq!(hold_workers_for(12, Some(23)), 6);
         assert_eq!(hold_workers_for(16, Some(31)), 12);
         assert_eq!(hold_workers_for(32, Some(63)), 16);
@@ -4083,6 +4117,17 @@ mod tests {
         assert!(drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES - 1));
         assert!(!drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES));
         assert!(!drawn_commit_headroom_low(16 << 30));
+
+        // A huge page file does not hide physical-RAM pressure on 16 GiB.
+        let paging = SystemCommit {
+            used: 12 << 30,
+            limit: 48 << 30,
+            total_phys: 16 << 30,
+            avail_phys: 512 << 20,
+        };
+        assert!(drawn_memory_low(&paging));
+        let roomy = SystemCommit { avail_phys: 2 << 30, ..paging };
+        assert!(!drawn_memory_low(&roomy));
     }
 
     #[test]
@@ -4273,6 +4318,8 @@ mod tests {
         assert_eq!(parse_background_workers(Some(" 4 ")), 4);
         assert_eq!(parse_background_workers(Some("0")), 1);
         assert_eq!(parse_background_workers(Some("99")), 32);
+        assert_eq!(parse_background_workers_for(None, Some(15)), 1);
+        assert_eq!(parse_background_workers_for(Some("4"), Some(15)), 4);
     }
 
     #[test]

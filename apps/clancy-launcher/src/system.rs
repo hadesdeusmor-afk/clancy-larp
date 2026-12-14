@@ -344,20 +344,40 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     Hardware { gpu, cpu, threads, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none }
 }
 
+/// A PC at the practical memory floor (a 16 GB machine reports a little under 16 GiB).
+/// The Alex profile: this much RAM needs the runtime's low-memory defaults and a
+/// frame-time-first suggestion, even with a large page file.
+pub fn low_ram(hw: &Hardware) -> bool {
+    hw.ram_gb > 0.0 && hw.ram_gb <= 17.5
+}
+
+/// An old Xeon E5: many threads, but each one slow enough that thread count alone
+/// overstates what it can feed in the city.
+pub fn old_xeon(hw: &Hardware) -> bool {
+    let name = hw.cpu.to_ascii_uppercase();
+    name.contains("XEON") && name.contains("E5-")
+}
+
+/// The constrained 16 GB + old-Xeon class this fork tunes for a stable 30 FPS base.
+pub fn constrained(hw: &Hardware) -> bool {
+    low_ram(hw) && old_xeon(hw)
+}
+
 /// The crowd and traffic suggested for the processor of `hw` (the game's own `crowd_density`
 /// and `traffic_density`): a weak processor holds the frame with many people and cars, so 50 %
 /// up to 4 threads, 75 % up to 8, 100 % beyond; an old Xeon E5 (many threads, each slow) at
-/// most 75 %. `None` where the processor is unknown.
+/// most 75 %, and 50 % when it also has only 16 GB of RAM. `None` where the processor is unknown.
 pub fn population_for(hw: &Hardware) -> Option<&'static str> {
+    if constrained(hw) {
+        return Some("50%");
+    }
     let by_threads = match hw.threads {
         0 => return None,
         1..=4 => "50%",
         5..=8 => "75%",
         _ => "100%",
     };
-    let name = hw.cpu.to_ascii_uppercase();
-    let old_server = name.contains("XEON") && name.contains("E5-");
-    Some(if old_server && by_threads == "100%" { "75%" } else { by_threads })
+    Some(if old_xeon(hw) && by_threads == "100%" { "75%" } else { by_threads })
 }
 
 /// A processor's registry name without its marks and clock: "Intel(R) Core(TM) i5-13600KF"
@@ -375,7 +395,18 @@ pub fn cpu_short(name: &str) -> String {
 }
 
 /// The game's own options the suggestion sets for `hw` (in its `settings.ini`).
+/// On the constrained class, shorter detail distances as well as fewer people and
+/// cars: those are draw/CPU work the old Xeon feels before the RTX 3070 does.
 pub fn recommendation_game(hw: &Hardware) -> Vec<(&'static str, String)> {
+    if constrained(hw) {
+        return vec![
+            ("object_detail_distance", "0.75".to_owned()),
+            ("grass_lod", "0.5".to_owned()),
+            ("texture_distance_all", "0.75".to_owned()),
+            ("crowd_density", "50%".to_owned()),
+            ("traffic_density", "50%".to_owned()),
+        ];
+    }
     population_for(hw).map_or_else(Vec::new, |part| vec![("crowd_density", part.to_owned()), ("traffic_density", part.to_owned())])
 }
 
@@ -387,8 +418,10 @@ pub fn recommendation_game(hw: &Hardware) -> Vec<(&'static str, String)> {
 /// and more up to 1440p, where the card bound the frame (2560x1440 on an RX 7800 XT: 30 fps,
 /// the card 98 % busy), so players took the layer for slow; a part of the output below 1440p
 /// no smaller than ultra quality's, to stay sharp. 4 (1.8.5): the crowd and traffic by the
-/// processor ([`recommendation_game`]).
-pub const RECO_VERSION: &str = "4";
+/// processor ([`recommendation_game`]). 5 (Alex fork): 16 GB + old Xeon gets a
+/// stable-30 suggestion (Series S, DLSS quality, XeSS 2x frame generation,
+/// shorter distances, 50 % crowd/traffic).
+pub const RECO_VERSION: &str = "5";
 
 /// The suggestion for `hw`: resolution, upscaler, frame rate, texture detail, console,
 /// streaming budget, texture upgrades a frame and, on cards under 9 GB, frame generation.
@@ -445,20 +478,29 @@ pub fn profile(hw: &Hardware, profile: Profile) -> (Choices, Choices) {
             false,
         ),
     };
+    let constrained = constrained(hw) && profile != Profile::High;
     let mut ours = vec![
-        ("upscaler", format!("{by} {upscaler}")),
-        ("frame_rate", rate.to_owned()),
+        // DLSS quality (720p internal at 1080p) is the sweet spot for an RTX 3070;
+        // the constrained frame is CPU/RAM-bound, so performance mode only blurs it.
+        ("upscaler", if constrained { format!("{by} quality") } else { format!("{by} {upscaler}") }),
+        ("frame_rate", if constrained { "30".to_owned() } else { rate.to_owned() }),
         ("texture_detail", texture.to_owned()),
-        ("frame_generation", "off".to_owned()),
-        ("console", console.to_owned()),
+        // XeSS frame generation stays available and is the suggested generator on
+        // this class; play.rs only passes it to the layer when Intel's DLLs exist.
+        ("frame_generation", if constrained { "xess 2x".to_owned() } else { "off".to_owned() }),
+        ("console", if constrained { "series-s".to_owned() } else { console.to_owned() }),
     ];
     if ultra_off {
         ours.push(("quality_ultra", "off".to_owned()));
     }
-    let (render, grass, textures, people) = match profile {
-        Profile::Light => ("0.75", "0.5", "0.75", "50%"),
-        Profile::Balanced => ("1", "1", "1", "100%"),
-        Profile::High => ("1.5", "1", "1", "100%"),
+    let (render, grass, textures, people) = if constrained {
+        ("0.75", "0.5", "0.75", "50%")
+    } else {
+        match profile {
+            Profile::Light => ("0.75", "0.5", "0.75", "50%"),
+            Profile::Balanced => ("1", "1", "1", "100%"),
+            Profile::High => ("1.5", "1", "1", "100%"),
+        }
     };
     let game = vec![
         ("object_detail_distance", render.to_owned()),
@@ -533,8 +575,15 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     } else {
         "full"
     };
-    let console = if small { "series-s" } else { "series-x" };
-    let upgrades = if v >= 11.5 { "20" } else { "default" };
+    let constrained = constrained(hw);
+    if constrained {
+        // Stable 30 first: quality upscaling, Series S memory profile, XeSS 2x.
+        // A 32 GB page file prevents commit crashes; it does not make paging free.
+        upscaler = if g.contains("NVIDIA") && g.contains("RTX") { "dlss quality".to_owned() } else { "fsr quality".to_owned() };
+    }
+    let rate = if constrained { "30" } else { rate };
+    let console = if small || constrained { "series-s" } else { "series-x" };
+    let upgrades = if v >= 11.5 && !constrained { "20" } else { "default" };
     let mut out = vec![
         ("resolution", res),
         ("upscaler", upscaler),
@@ -544,7 +593,11 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         ("stream_budget", "default".to_owned()),
         ("texture_upgrades", upgrades.to_owned()),
     ];
-    if small {
+    if constrained {
+        out.push(("frame_generation", "xess 2x".to_owned()));
+        out.push(("pipelines_all", "off".to_owned()));
+        out.push(("quality_ultra", "off".to_owned()));
+    } else if small {
         out.push(("frame_generation", "off".to_owned()));
     }
     out
@@ -711,6 +764,32 @@ mod tests {
         let (ours, _) = profile(&hw("NVIDIA GeForce RTX 3050", 6.0, 1920, 1080, 60), Profile::Light);
         assert_eq!(get(&ours, "upscaler").unwrap(), "dlss performance");
         assert_eq!(get(&ours, "texture_detail").unwrap(), "2 levels down");
+    }
+
+    #[test]
+    fn alex_profile_is_stable_30_with_xess() {
+        let alex = Hardware {
+            cpu: "Intel(R) Xeon(R) CPU E5-2666 v3 @ 2.90GHz".into(),
+            threads: 20,
+            ram_gb: 15.9,
+            ..hw("NVIDIA GeForce RTX 3070", 8.0, 1920, 1080, 60)
+        };
+        assert!(constrained(&alex));
+        assert_eq!(population_for(&alex), Some("50%"));
+        let get = |list: &[(&str, String)], k: &str| list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        let r = recommendation(&alex);
+        assert_eq!(get(&r, "upscaler").unwrap(), "dlss quality");
+        assert_eq!(get(&r, "frame_rate").unwrap(), "30");
+        assert_eq!(get(&r, "texture_detail").unwrap(), "1 level down");
+        assert_eq!(get(&r, "console").unwrap(), "series-s");
+        assert_eq!(get(&r, "frame_generation").unwrap(), "xess 2x");
+        assert_eq!(get(&r, "pipelines_all").unwrap(), "off");
+        let game = recommendation_game(&alex);
+        assert_eq!(get(&game, "object_detail_distance").unwrap(), "0.75");
+        assert_eq!(get(&game, "crowd_density").unwrap(), "50%");
+        let (ours, game) = profile(&alex, Profile::Balanced);
+        assert_eq!(get(&ours, "frame_generation").unwrap(), "xess 2x");
+        assert_eq!(get(&game, "traffic_density").unwrap(), "50%");
     }
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {

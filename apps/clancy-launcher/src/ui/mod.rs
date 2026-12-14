@@ -701,6 +701,8 @@ impl App {
                     "stream_budget" => self.t("budget"),
                     "frame_generation" => self.t("framegen"),
                     "texture_upgrades" => self.t("upgrades"),
+                    "pipelines_all" => self.t("all_pipes"),
+                    "quality_ultra" => self.t("ultra"),
                     _ => self.t("texture"),
                 };
                 lines.push(format!("{name}: {}  ->  {}", self.label_of(key, &now), self.label_of(key, &want)));
@@ -710,14 +712,20 @@ impl App {
         // The game's own options: the crowd and traffic by the processor.
         let mut game = Vec::new();
         for (key, want) in system::recommendation_game(&hw) {
-            let now = self.game_option(key, "100%");
+            let now = self.game_option(key, if key.ends_with("_density") { "100%" } else { "1" });
             if now != want {
-                let name = if key == "crowd_density" { self.t("dens_crowd") } else { self.t("dens_traffic") };
+                let name = match key {
+                "crowd_density" => self.t("dens_crowd"),
+                "traffic_density" => self.t("dens_traffic"),
+                "object_detail_distance" => self.t("dist_render"),
+                "grass_lod" => self.t("dist_grass"),
+                _ => self.t("dist_textures"),
+            };
                 lines.push(format!("{name}: {now}  ->  {want}"));
                 game.push((key, want));
             }
         }
-        if hw.ram_gb > 0.0 && hw.ram_gb < 15.5 {
+        if system::low_ram(&hw) {
             lines.push(self.t("reco_ram").to_owned());
         }
         let pc = if hw.cpu.is_empty() { format!("{}, {:.0} GB", hw.gpu, hw.vram_gb) } else { format!("{}, {:.0} GB, {}", hw.gpu, hw.vram_gb, hw.cpu) };
